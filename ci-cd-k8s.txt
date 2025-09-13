@@ -1,0 +1,412 @@
+Step 1 --> create a ubuntu server
+step 2 --> install all dependencies (git/wget/curl/maven/jenkins/java17/docker)
+step 3 --> configure jenkins (install any plugins mainly docker pipeline and store the credentials of dockerhub)
+step 4 --> test ci-cd till docker
+
+
+> apt install wget curl git -y
+
+> sudo wget -O /usr/share/keyrings/jenkins-keyring.asc \
+  https://pkg.jenkins.io/debian-stable/jenkins.io-2023.key
+
+> echo "deb [signed-by=/usr/share/keyrings/jenkins-keyring.asc]" \
+  https://pkg.jenkins.io/debian-stable binary/ | sudo tee \
+  /etc/apt/sources.list.d/jenkins.list > /dev/null
+
+> sudo apt-get update
+> sudo apt-get install jenkins -y
+
+> sudo apt update
+> sudo apt install fontconfig openjdk-17-jre -y 
+> java -version
+
+> sudo systemctl enable jenkins
+> sudo systemctl start jenkins
+> sudo systemctl status jenkins
+
+> wget https://archive.apache.org/dist/maven/maven-3/3.9.9/binaries/apache-maven-3.9.9-bin.tar.gz
+> sudo mkdir -p /opt/maven
+> sudo tar -xvzf apache-maven-3.9.9-bin.tar.gz -C /opt/maven/ --strip-components=1
+> sudo ln -s /opt/maven/bin/mvn /usr/bin/mvn
+> mvn --version 
+
+> apt install docker.io -y 
+
+> chown root:jenkins /var/run/docker.sock
+
+Script to test ci-cd till docker
+
+pipeline
+{
+	agent any
+	stages
+	{
+		stage('Checkout')
+		{
+			steps
+			{
+				git 'https://github.com/jsachdev07/DevOpsClassCodes.git'
+			}
+		}
+		
+		stage('Compile')
+		{
+			steps
+			{
+				sh 'mvn compile'
+			}
+		}
+
+		stage('Test')
+		{
+			steps
+			{
+				sh 'mvn test'
+			}
+		}
+
+		stage('Build')
+		{
+			steps
+			{
+				sh 'mvn package'
+			}
+		}
+		
+		stage('Build Docker Image')
+		{
+			steps
+			{
+			    sh 'cd /var/lib/jenkins/workspace/$JOB_NAME/'
+			    sh 'cp /var/lib/jenkins/workspace/$JOB_NAME/target/addressbook.war /var/lib/jenkins/workspace/$JOB_NAME/'
+				sh 'docker build -t addressbook:$BUILD_NUMBER .'
+				sh 'docker tag addressbook:$BUILD_NUMBER jsachdev07/addressbook:$BUILD_NUMBER'
+			}
+		}
+
+		stage('Push Docker Image')
+		{ 
+			steps
+			{   
+			    withDockerRegistry([ credentialsId: "dockerhub", url: "" ])
+			    {
+			       sh 'docker push jsachdev07/addressbook:$BUILD_NUMBER'
+			    }
+			}
+		}
+
+		stage('Deploy as container')
+		{
+			steps
+			{
+				sh 'docker run -itd -P jsachdev07/addressbook:$BUILD_NUMBER'
+			}
+		}   
+	}
+		
+}
+
+===============================================================================================
+===============================================================================================
+===============================================================================================
+
+Now we will go ahead with CD to Kubernetes
+
+1. Self managed cluster (old way is using SSH agents plugin)
+2. Self managed Cluster (recommended way by using kubernetes cli plugin)
+3. GKE cluster (using GKE plugin)
+
+
+
+CD on self managed cluster using SSH Agent plugin (old way) --> 
+
+
+1. create private/public key on Master and add public key to authorized keys on same server (master node) --> 
+a) ssh-keygen
+b) cd ~/.ssh
+c) cat id_rsa.pub > authorized_keys
+d) enable root login in ssh config file if disabled
+   edit the ssh settings(/etc/ssh/sshd_config) allow root login and restart sshd service 
+
+2. Install SSH agent plugin on jenkins and restart jenkins
+3. Add SSH credential to jenkins using private key of master
+
+Create and execute below pipeline
+
+pipeline
+{
+	agent any
+	stages
+	{
+		stage('Checkout')
+		{
+			steps
+			{
+				git 'https://github.com/jsachdev07/DevOpsClassCodes.git'
+			}
+		}
+		
+		stage('Compile')
+		{
+			steps
+			{
+				sh 'mvn compile'
+			}
+		}
+
+		stage('Test')
+		{
+			steps
+			{
+				sh 'mvn test'
+			}
+		}
+
+		stage('Build')
+		{
+			steps
+			{
+				sh 'mvn package'
+			}
+		}
+		
+		stage('Build Docker Image')
+		{
+			steps
+			{
+			    sh 'cd /var/lib/jenkins/workspace/$JOB_NAME/'
+			    sh 'cp /var/lib/jenkins/workspace/$JOB_NAME/target/addressbook.war /var/lib/jenkins/workspace/$JOB_NAME/'
+				sh 'docker build -t addressbook:$BUILD_NUMBER .'
+				sh 'docker tag addressbook:$BUILD_NUMBER jsachdev07/addressbook:$BUILD_NUMBER'
+			}
+		}
+
+		stage('Push Docker Image')
+		{ 
+			steps
+			{   
+			    withDockerRegistry([ credentialsId: "dockerhub", url: "" ])
+			    {
+			       sh 'docker push jsachdev07/addressbook:$BUILD_NUMBER'
+			    }
+			}
+		}
+
+		stage('Deploy as container')
+		{
+			steps
+			{
+				sh 'docker run -itd -P jsachdev07/addressbook:$BUILD_NUMBER'
+			}
+		}
+
+            stage('Deploy to Kubernetes')
+		{
+			steps
+			{
+				sshagent(['sshk8s']) {
+                                            sh "sed -i 's/addressbook:latest/addressbook:$BUILD_NUMBER/g' addressbook.yaml"
+                                            sh "scp -o StrictHostKeyChecking=no addressbook.yaml root@masterIP:/root"
+                                            sh "ssh -o StrictHostKeyChecking=no root@masterIP kubectl apply -f addressbook.yaml"                                                         
+                                           }
+                                                          
+			}
+		}
+		
+	}
+		
+}
+
+==========================================================================================================================================================
+
+CD on self managed cluster using  kubernetes cli plugin in jenkins (kubectl plugin)--> directly pass the kubeconfig file of k8s cluster to jenkins 
+
+1. Install kubernetes CLI plugin on jenkins UI and restart jenkins
+2. Install kubectl on jenkins server
+3. Add the kubeconfig file into jenkins credentials tab as a secret file (I have used credential id as "onpremk8s")
+4. create and execute below pipeline
+
+pipeline
+{
+	agent any
+	stages
+	{
+		stage('Checkout')
+		{
+			steps
+			{
+				git 'https://github.com/jsachdev07/DevOpsClassCodes.git'
+			}
+		}
+		
+		stage('Compile')
+		{
+			steps
+			{
+				sh 'mvn compile'
+			}
+		}
+
+		stage('Test')
+		{
+			steps
+			{
+				sh 'mvn test'
+			}
+		}
+
+		stage('Build')
+		{
+			steps
+			{
+				sh 'mvn package'
+			}
+		}
+		
+		stage('Build Docker Image')
+		{
+			steps
+			{
+			    sh 'cd /var/lib/jenkins/workspace/$JOB_NAME/'
+			    sh 'cp /var/lib/jenkins/workspace/$JOB_NAME/target/addressbook.war /var/lib/jenkins/workspace/$JOB_NAME/'
+				sh 'docker build -t addressbook:$BUILD_NUMBER .'
+				sh 'docker tag addressbook:$BUILD_NUMBER jsachdev07/addressbook:$BUILD_NUMBER'
+			}
+		}
+
+		stage('Push Docker Image')
+		{ 
+			steps
+			{   
+			    withDockerRegistry([ credentialsId: "dockerhub", url: "" ])
+			    {
+			       sh 'docker push jsachdev07/addressbook:$BUILD_NUMBER'
+			    }
+			}
+		}
+
+		stage('Deploy as container')
+		{
+			steps
+			{
+				sh 'docker run -itd -P jsachdev07/addressbook:$BUILD_NUMBER'
+			}
+		}
+
+            stage('Deploy to Kubernetes')
+		{
+			steps
+			{
+				withKubeConfig(credentialsId: 'onpremk8s') {
+				  sh "sed -i 's/addressbook:latest/addressbook:$BUILD_NUMBER/g' addressbook.yaml"
+                          sh 'kubectl apply -f addressbook.yaml'
+                          }
+                                                          
+			}
+		}
+		
+	}
+		
+}
+
+
+
+==========================================================================================================================================================
+CD on GKE --> 
+
+1. GKE cluster should be created
+2. Install GKE plugin in jenkins 
+3. on Google cloud --> create a IAM service account that will have access to the google k8s engine --> svc account will have a private key 
+4. add the private key of the svc account in jenkins
+5. create and execute below pipeline 
+
+
+pipeline
+{
+	agent any
+      environment 
+    {
+        PROJECT_ID = 'demo9-403705'
+        CLUSTER_NAME = 'hello-cluster'
+        LOCATION = 'us-west2-a'
+        CREDENTIALS_ID = 'gke-sa'
+    }
+	stages
+	{
+		stage('Checkout')
+		{
+			steps
+			{
+				git 'https://github.com/jsachdev07/DevOpsClassCodes.git'
+			}
+		}
+		
+		stage('Compile')
+		{
+			steps
+			{
+				sh 'mvn compile'
+			}
+		}
+
+		stage('Test')
+		{
+			steps
+			{
+				sh 'mvn test'
+			}
+		}
+
+		stage('Build')
+		{
+			steps
+			{
+				sh 'mvn package'
+			}
+		}
+		
+		stage('Build Docker Image')
+		{
+			steps
+			{
+			    sh 'cd /var/lib/jenkins/workspace/$JOB_NAME/'
+			    sh 'cp /var/lib/jenkins/workspace/$JOB_NAME/target/addressbook.war /var/lib/jenkins/workspace/$JOB_NAME/'
+				sh 'docker build -t addressbook:$BUILD_NUMBER .'
+				sh 'docker tag addressbook:$BUILD_NUMBER jsachdev07/addressbook:$BUILD_NUMBER'
+			}
+		}
+
+		stage('Push Docker Image')
+		{ 
+			steps
+			{   
+			    withDockerRegistry([ credentialsId: "dockerhub", url: "" ])
+			    {
+			       sh 'docker push jsachdev07/addressbook:$BUILD_NUMBER'
+			    }
+			}
+		}
+
+		stage('Deploy as container')
+		{
+			steps
+			{
+				sh 'docker run -itd -P jsachdev07/addressbook:$BUILD_NUMBER'
+			}
+		}
+
+            stage('Deploy to GKE')
+		{
+			steps
+			{
+				sh "sed -i 's/addressbook:latest/addressbook:$BUILD_NUMBER/g' addressbook.yaml"
+                        step([$class: 'KubernetesEngineBuilder', projectId: env.PROJECT_ID, clusterName: env.CLUSTER_NAME, location: env.LOCATION, manifestPattern: 'addressbook.yaml', credentialsId: env.CREDENTIALS_ID, verifyDeployments: true])                   
+                                                                                                    
+                   }
+                                                          
+			}
+		
+		
+	}
+		
+}
